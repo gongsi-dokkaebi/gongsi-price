@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-VadcBXnxkn5iaMJ/SBgrgCLoOTJMHkm1EGs/ce2ftwg=' https://api.vworld.kr; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-qGIR4wmFsifD+uU9+7tYabHlFOkU0PSJseiVH1jFSz0=' https://api.vworld.kr; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>공시가격 조회</title>
@@ -64,13 +64,18 @@ let turn=0;   // 새로 찾으면 이전 조회 결과는 버린다
 const say=(t,bad)=>{$('msg').textContent=t;$('msg').className=bad?'msg bad':'msg'};
 
 let seq=0;
-function call(path,params){          // 브이월드는 CORS를 열지 않아 JSONP로 받는다
+// 브이월드가 가끔 응답하지 않아, 늦거나 끊기면 잠시 쉬었다 다시 요청한다(최대 6번)
+async function call(path,params){
+  for(const rest of[300,700,1500,2500,4000]){try{return await once(path,params,4000)}catch{await new Promise(r=>setTimeout(r,rest))}}
+  return once(path,params,20000);
+}
+function once(path,params,wait){          // 브이월드는 CORS를 열지 않아 JSONP로 받는다
   return new Promise((ok,no)=>{
     const cb='vw'+(++seq), s=el('script');
     const end=()=>{clearTimeout(t);s.remove();window[cb]=()=>{}};
-    const t=setTimeout(()=>{end();no(Error('브이월드 응답이 없습니다. 잠시 뒤 다시 시도하세요.'))},25000);
+    const t=setTimeout(()=>{end();no(Error('브이월드 응답이 없습니다. 잠시 뒤 다시 시도하세요.'))},wait);
     window[cb]=d=>{end();ok(d)};
-    s.onerror=()=>{end();no(Error('브이월드에 연결하지 못했습니다. 해외에서는 접속이 막힐 수 있습니다.'))};
+    s.onerror=()=>{end();no(Error('브이월드 서버가 불안정해 조회하지 못했습니다. 잠시 뒤 다시 시도하세요. 해외에서는 접속이 막힐 수 있습니다.'))};
     s.src=API+path+'?'+new URLSearchParams({key:getKey(),domain:location.origin,format:'json',callback:cb,...params});
     document.head.append(s);
   });
@@ -126,11 +131,30 @@ function unitForm(pnu,name,addr,me){
     // 같은 집이 연도에 따라 305, 305호, 3층305호처럼 다르게 실려 있어 모두 찾아 합친다
     const num=(r.hoNm.match(/([^\s층]+?)호?$/)||[,r.hoNm])[1],bare=x=>(x.dongNm||'').replace(/동$/,'');
     const forms=[...new Set([r.hoNm,num,num+'호',r.floorNm+'층'+num+'호'])];
-    const got=(await Promise.all(forms.map(hoNm=>APT({pnu,hoNm})))).flatMap(x=>x.rows);
-    const rows=newest(got.filter(x=>bare(x)===bare(r)&&Number(x.prvuseAr)===Number(r.prvuseAr)&&(!x.floorNm||!r.floorNm||Number(x.floorNm)===Number(r.floorNm))),['stdrYear','stdrMt']);
+    const grab=async p=>newest((await Promise.all(forms.map(hoNm=>APT({pnu:p,hoNm})))).flatMap(x=>x.rows).filter(x=>bare(x)===bare(r)&&Number(x.prvuseAr)===Number(r.prvuseAr)&&(!x.floorNm||!r.floorNm||Number(x.floorNm)===Number(r.floorNm))),['stdrYear','stdrMt']);
+    let rows=await grab(pnu);const now=new Date().getFullYear(),ys=rows.map(x=>+x.stdrYear),lo=Math.min(...ys),hi=Math.max(...ys),bun=+pnu.slice(11,15);
+    // 지번이 바뀐 단지: 자료가 끊긴 해에 가까운 번지에서 같은 이름의 단지가 이어지면 합친다(겹치는 해가 있으면 다른 단지로 본다)
+    const moved=async(gone,kept)=>{
+      const near=[];for(let n=bun-5;n<=bun+5;n++)if(n>0&&n!==bun)near.push(n);
+      const hit=(await Promise.all(near.map(async n=>{const p=pnu.slice(0,11)+String(n).padStart(4,'0')+'0000';
+        const a=await APT({pnu:p,stdrYear:gone},1);
+        return a.rows[0]&&a.rows[0].aphusNm===r.aphusNm&&!(await APT({pnu:p,stdrYear:kept},1)).total?{n,p}:null}))).filter(Boolean);
+      if(hit.length!==1)return'';
+      const more=await grab(hit[0].p),y=more.map(x=>+x.stdrYear);if(!y.length)return'';
+      rows=newest(rows.concat(more),['stdrYear','stdrMt']);
+      return` · ${Math.min(...y)}~${Math.max(...y)}년은 ${addr.replace(/[\d-]+$/,hit[0].n)} 자료`};
+    let from='';
+    const draw=()=>res.replaceChildren(card([r.aphusNm,r.dongNm&&r.dongNm.replace(/동?$/,'동'),r.hoNm.replace(/호?$/,'호')].filter(Boolean).join(' '),`${addr} · 전용 ${r.prvuseAr}㎡${from}`,['기준연도','공시일','가격(원)'],rows.map(x=>[when(x),opened(x),won(x.pblntfPc)])));
+    draw();                                           // 찾은 것부터 보여 주고, 다른 지번 자료가 있으면 이어 붙인다
+    if(lo>2006||hi<now-1){
+      note('지번이 바뀐 자료가 더 있는지 확인하는 중입니다.');
+      try{if(lo>2006)from+=await moved(lo-1,lo);if(hi<now-1)from+=await moved(hi+1,hi)}
+      catch{draw();return note('브이월드 연결이 불안정해 다른 지번에 실린 자료가 있는지 확인하지 못했습니다. 다시 조회해 주세요.',true)}
+      if(from)draw();
+    }
+    const last=Math.max(...rows.map(x=>+x.stdrYear));
     const have=new Set(rows.map(x=>+x.stdrYear)),gap=[];for(let y=Math.min(...have);y<Math.max(...have);y++)if(!have.has(y))gap.push(y);
-    note(gap.length?`${gap.join(', ')}년은 이 표기로 찾지 못했습니다. 공식 사이트에서 확인하세요.`:'',true);
-    res.append(card([r.aphusNm,r.dongNm&&r.dongNm.replace(/동?$/,'동'),r.hoNm.replace(/호?$/,'호')].filter(Boolean).join(' '),`${addr} · 전용 ${r.prvuseAr}㎡`,['기준연도','공시일','가격(원)'],rows.map(x=>[when(x),opened(x),won(x.pblntfPc)])));
+    note(gap.length?`${gap.join(', ')}년은 이 표기로 찾지 못했습니다. 공식 사이트에서 확인하세요.`:last<now-1?`이 지번에는 ${last}년까지만 자료가 있습니다. 지번이 바뀌었을 수 있으니 공식 사이트에서 확인하세요.`:'',true);
   };
   const guard=async fn=>{go.disabled=true;try{await fn()}catch(e){note(e.message,true)}finally{go.disabled=false}};
   f.onsubmit=e=>{e.preventDefault();guard(async()=>{
@@ -138,12 +162,11 @@ function unitForm(pnu,name,addr,me){
     const d=dong.value.trim().replace(/동$/,''),h=ho.value.trim().replace(/호$/,'');
     const esc=h.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),hit=new RegExp(`(^|\\D)0*${esc}호?$`);
     let units=[];
-    for(const y of[new Date().getFullYear(),new Date().getFullYear()-1]){
-      const base={pnu,stdrYear:y};let rows=[];
+    for(let y=new Date().getFullYear();y>=2006;y--){   // 자료가 있는 가장 최근 해에서 찾는다
+      const base={pnu,stdrYear:y},n=(await APT(base,1)).total;let rows=[];
+      if(!n)continue;
       if(d){rows=(await APT({...base,dongNm:d})).rows;if(!rows.length)rows=(await APT({...base,dongNm:d+'동'})).rows}
       if(!rows.length){
-        const n=(await APT(base,1)).total;
-        if(!n)continue;                               // 올해분 공시 전이면 작년으로
         if(n>BIG&&!d)throw Error('세대가 많은 단지입니다. 동을 입력해 주세요.');
         rows=(await APT(base)).rows;
         if(d)rows=rows.filter(r=>r.dongNm===d||(r.hoNm||'').startsWith(d+'-'));
@@ -170,8 +193,11 @@ async function show(item){
     price('getIndvdHousingPriceAttr','indvdHousingPrices',{pnu}).then(({rows})=>{
       if(!rows.length)return;const r=newest(rows,['stdrYear','stdrMt','dongCode']),many=new Set(r.map(x=>x.dongCode)).size>1;
       return card('개별주택가격',addr+' · 공시일은 시·군·구마다 달라 표시하지 않습니다',['기준연도',...(many?['동번호']:[]),'가격(원)'],r.map(x=>[when(x),...(many?[x.dongCode]:[]),won(x.housePc)]))}),
-    price('getIndvdLandPriceAttr','indvdLandPrices',{pnu}).then(({rows})=>rows.length&&
-      card('개별공시지가',addr,['기준연도','공시일','원/㎡'],newest(rows,['stdrYear','stdrMt']).map(x=>[when(x),x.pblntfDe||'-',won(x.pblntfPclnd)])))
+    price('getIndvdLandPriceAttr','indvdLandPrices',{pnu}).then(({rows})=>{
+      if(!rows.length)return;
+      // 표준지는 표준지공시지가를 개별공시지가로 본다(부동산공시법 제10조 제2항). 이때 공시일이 1~3월로 실린다
+      const std=x=>x.stdLandAt==='Y'&&/-0[1-3]-/.test(x.pblntfDe||''),r=newest(rows,['stdrYear','stdrMt']);
+      return card('개별공시지가',addr+(r.some(std)?' · 표준지로 선정된 토지입니다. ‘표준지’ 표시는 표준지공시지가의 공시일이며, 법에 따라 그 가격을 개별공시지가로 봅니다.':''),['기준연도','공시일','원/㎡'],r.map(x=>[when(x),(x.pblntfDe||'-')+(std(x)?' 표준지':''),won(x.pblntfPclnd)]))})
   ];
   const names=['공동주택가격','개별주택가격','개별공시지가'],bad=[];let n=0;
   await Promise.all(jobs.map((j,i)=>j.then(c=>{if(me===turn&&c){slots[i].append(c);n++}},e=>bad.push(names[i]+': '+e.message))));
