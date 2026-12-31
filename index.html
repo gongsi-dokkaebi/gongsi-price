@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-UB4km3KtZxX24XKRRRBquFovFInq0GehzdEGRjSt18w=' https://api.vworld.kr; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>공시가격 조회</title>
+<style>
+:root{color-scheme:light dark;--bg:#f5f6f4;--card:#fff;--ink:#1d2421;--sub:#5d6863;--line:#d9dedb;--go:#17604a;--on:#fff;--soft:#e7f0ec;--bad:#a3271c}
+@media(prefers-color-scheme:dark){:root{--bg:#141816;--card:#1e2421;--ink:#e8edea;--sub:#a0aca6;--line:#36403b;--go:#6fc7a7;--on:#10201a;--soft:#26332d;--bad:#ff9a8d}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif;word-break:keep-all}
+main,header{max-width:680px;margin:auto;padding:0 16px}
+header{display:flex;justify-content:space-between;align-items:center;padding-top:18px;padding-bottom:10px}
+h1{font-size:21px;margin:0}h2{font-size:18px;margin:0 0 4px}
+button,input{font:inherit;color:inherit;border-radius:8px;min-height:46px}
+input{width:100%;min-width:0;padding:0 12px;border:1px solid var(--line);background:var(--card)}
+button{padding:0 16px;border:1px solid var(--line);background:var(--card);cursor:pointer;white-space:nowrap}
+button.go{background:var(--go);border-color:var(--go);color:var(--on);font-weight:700}
+button:disabled{opacity:.5}
+:focus-visible{outline:3px solid var(--go);outline-offset:2px}
+form{display:flex;gap:8px;align-items:end}
+label{flex:1;min-width:0;font-size:14px;color:var(--sub)}label input{margin-top:4px;font-size:16px;color:var(--ink)}
+.msg{color:var(--sub);margin:12px 0;min-height:1.5em}.msg.bad{color:var(--bad)}
+.list{list-style:none;margin:0;padding:0}.list li{margin-bottom:8px}
+.list button{width:100%;height:auto;text-align:left;padding:10px 14px;white-space:normal}
+small{color:var(--sub);display:block;font-size:14px}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin:0 0 14px}
+.top{display:flex;justify-content:space-between;gap:12px;align-items:start;margin-bottom:8px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+td,th{padding:8px 4px;border-top:1px solid var(--line);text-align:left;font-weight:400}
+th{color:var(--sub);font-size:14px}td:last-child,th:last-child{text-align:right}
+tr.now td{background:var(--soft);font-weight:700}
+footer{color:var(--sub);font-size:14px;padding:4px 0 32px}
+dialog{border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);width:min(440px,92vw);padding:20px}
+dialog::backdrop{background:#0008}dialog form{display:block}dialog label{display:block;margin:12px 0}
+code{word-break:break-all}.acts{display:flex;gap:8px;justify-content:end;margin-top:16px}
+section form{margin-top:14px}section section{border:0;border-top:1px solid var(--line);border-radius:0;padding:16px 0 0;margin:0}.msg:empty{min-height:0;margin:8px 0}
+</style>
+</head>
+<body>
+<header><h1>공시가격 조회</h1><button id="open" type="button">인증키</button></header>
+<main>
+<form id="find"><label>지번 또는 도로명주소<input id="q" type="search" placeholder="예: 암사동 461 또는 고덕로 52" autocomplete="off" required></label><button class="go">찾기</button></form>
+<p class="msg" id="msg" role="status"></p>
+<ul class="list" id="hits"></ul>
+<div id="out"></div>
+<footer>출처: 국토교통부 브이월드. 참고용이며 신고·증빙에는 공식 확인서를 쓰세요. 올해 가격은 보통 4월 말에 공시됩니다.</footer>
+</main>
+<dialog id="dlg"><h2>브이월드 인증키</h2>
+<p>이 기기에만 저장됩니다. 인증키를 발급할 때 서비스 URL을 아래 주소로 등록해야 조회됩니다.<br><code id="here"></code></p>
+<form method="dialog" id="keyform"><label>인증키<input id="key" type="password" autocomplete="off"></label>
+<div class="acts"><button type="button" id="wipe">지우기</button><button value="no" formnovalidate>닫기</button><button class="go" id="save" value="ok">저장</button></div></form></dialog>
+<script>
+'use strict';
+const API='https://api.vworld.kr', SLOT='vworld_key', BIG=5000;
+const $=id=>document.getElementById(id);
+const el=(tag,text,props)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;return Object.assign(e,props)};
+const won=v=>/^\d+$/.test(v||'')?Number(v).toLocaleString('ko-KR'):'-';
+let store=null;try{store=localStorage;store.getItem(SLOT)}catch{store=null}
+let memo='';const getKey=()=>(store&&store.getItem(SLOT))||memo;
+let turn=0;   // 새로 찾으면 이전 조회 결과는 버린다
+const say=(t,bad)=>{$('msg').textContent=t;$('msg').className=bad?'msg bad':'msg'};
+
+let seq=0;
+function call(path,params){          // 브이월드는 CORS를 열지 않아 JSONP로 받는다
+  return new Promise((ok,no)=>{
+    const cb='vw'+(++seq), s=el('script');
+    const end=()=>{clearTimeout(t);s.remove();window[cb]=()=>{}};
+    const t=setTimeout(()=>{end();no(Error('브이월드 응답이 없습니다. 잠시 뒤 다시 시도하세요.'))},25000);
+    window[cb]=d=>{end();ok(d)};
+    s.onerror=()=>{end();no(Error('브이월드에 연결하지 못했습니다. 해외에서는 접속이 막힐 수 있습니다.'))};
+    s.src=API+path+'?'+new URLSearchParams({key:getKey(),domain:location.origin,format:'json',callback:cb,...params});
+    document.head.append(s);
+  });
+}
+const badKey=()=>Error('인증키를 확인해 주세요. 인증키에 등록한 주소가 '+location.origin+' 과 같아야 합니다.');
+
+async function price(op,box,params,size=1000){   // {total, rows}
+  const rows=[];let total=0;
+  for(let page=1;page<=20;page++){
+    const d=await call('/ned/data/'+op,{...params,numOfRows:size,pageNo:page});
+    const b=d[box]||d.response||{};
+    if(/KEY/.test(b.resultCode||''))throw badKey();
+    if(!d[box]&&(b.resultCode||String(b.totalCount)!=='0'))throw Error('브이월드 오류: '+(b.resultMsg||b.resultCode||'알 수 없는 응답'));
+    if(d[box]&&!b.field&&b.resultCode)throw Error('브이월드 오류: '+(b.resultMsg||b.resultCode));
+    const got=[].concat(b.field||[]);rows.push(...got);total=Number(b.totalCount)||0;
+    if(size===1||!got.length||rows.length>=total)return{total,rows};
+  }
+  throw Error('자료가 너무 많습니다. 동·호를 입력해 주세요.');
+}
+const APT=(p,n)=>price('getApartHousingPriceAttr','apartHousingPrices',p,n);
+
+function newest(rows,fields){        // 갱신 때마다 같은 자료가 다시 실리므로 최신분만
+  const m=new Map();
+  for(const r of rows){const k=JSON.stringify(fields.map(f=>f==='stdrMt'?Number(r[f])||1:r[f]));const o=m.get(k);if(!o||(r.lastUpdtDt||'')>(o.lastUpdtDt||''))m.set(k,r)}
+  return[...m.values()].sort((a,b)=>b.stdrYear-a.stdrYear||Number(b.stdrMt)-Number(a.stdrMt));
+}
+
+function card(title,note,head,rows){
+  const s=el('section'),top=el('div',null,{className:'top'}),box=el('div'),btn=el('button','복사',{type:'button'});
+  box.append(el('h2',title),el('small',note));top.append(box,btn);
+  const t=el('table'),h=el('tr');head.forEach(x=>h.append(el('th',x,{scope:'col'})));t.append(h);
+  rows.forEach((r,i)=>{const tr=el('tr',null,{className:i?'':'now'});r.forEach(x=>tr.append(el('td',x)));t.append(tr)});
+  btn.onclick=async()=>{try{await navigator.clipboard.writeText([[title],[note],head,...rows].map(r=>r.join('\t')).join('\n'));btn.textContent='복사됨'}catch{btn.textContent='복사 실패'}setTimeout(()=>btn.textContent='복사',1500)};
+  s.append(top,t);return s;
+}
+const when=r=>r.stdrYear+(Number(r.stdrMt)>1?`년 ${Number(r.stdrMt)}월`:'년');
+
+function unitForm(pnu,name,addr,me){
+  const s=el('section'),f=el('form'),dong=el('input',null,{inputMode:'text',placeholder:'없으면 비움'}),ho=el('input',null,{inputMode:'numeric',required:true,placeholder:'예: 305'});
+  const a=el('label','동'),b=el('label','호'),go=el('button','조회',{className:'go'}),m=el('p',null,{className:'msg'}),res=el('div');
+  m.setAttribute('role','status');
+  a.append(dong);b.append(ho);f.append(a,b,go);s.append(el('h2','공동주택가격'),el('small',name),f,m,res);
+  const note=(t,bad)=>{m.textContent=t;m.className=bad?'msg bad':'msg'};
+  const history=async r=>{
+    res.replaceChildren();note('연도별 가격을 불러오는 중입니다.');
+    // 같은 집이 연도에 따라 305, 305호, 3층305호처럼 다르게 실려 있어 모두 찾아 합친다
+    const num=(r.hoNm.match(/([^\s층]+?)호?$/)||[,r.hoNm])[1],bare=x=>(x.dongNm||'').replace(/동$/,'');
+    const forms=[...new Set([r.hoNm,num,num+'호',r.floorNm+'층'+num+'호'])];
+    const got=(await Promise.all(forms.map(hoNm=>APT({pnu,hoNm})))).flatMap(x=>x.rows);
+    const rows=newest(got.filter(x=>bare(x)===bare(r)&&Number(x.prvuseAr)===Number(r.prvuseAr)&&(!x.floorNm||!r.floorNm||Number(x.floorNm)===Number(r.floorNm))),['stdrYear','stdrMt']);
+    const have=new Set(rows.map(x=>+x.stdrYear)),gap=[];for(let y=Math.min(...have);y<Math.max(...have);y++)if(!have.has(y))gap.push(y);
+    note(gap.length?`${gap.join(', ')}년은 이 표기로 찾지 못했습니다. 공식 사이트에서 확인하세요.`:'',true);
+    res.append(card([r.aphusNm,r.dongNm&&r.dongNm.replace(/동?$/,'동'),r.hoNm.replace(/호?$/,'호')].filter(Boolean).join(' '),`${addr} · 전용 ${r.prvuseAr}㎡`,['기준연도','공동주택가격(원)'],rows.map(x=>[when(x),won(x.pblntfPc)])));
+  };
+  const guard=async fn=>{go.disabled=true;try{await fn()}catch(e){note(e.message,true)}finally{go.disabled=false}};
+  f.onsubmit=e=>{e.preventDefault();guard(async()=>{
+    res.replaceChildren();note('조회 중입니다.');
+    const d=dong.value.trim().replace(/동$/,''),h=ho.value.trim().replace(/호$/,'');
+    const esc=h.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),hit=new RegExp(`(^|\\D)0*${esc}호?$`);
+    let units=[];
+    for(const y of[new Date().getFullYear(),new Date().getFullYear()-1]){
+      const base={pnu,stdrYear:y};let rows=[];
+      if(d){rows=(await APT({...base,dongNm:d})).rows;if(!rows.length)rows=(await APT({...base,dongNm:d+'동'})).rows}
+      if(!rows.length){
+        const n=(await APT(base,1)).total;
+        if(!n)continue;                               // 올해분 공시 전이면 작년으로
+        if(n>BIG&&!d)throw Error('세대가 많은 단지입니다. 동을 입력해 주세요.');
+        rows=(await APT(base)).rows;
+        if(d)rows=rows.filter(r=>r.dongNm===d||(r.hoNm||'').startsWith(d+'-'));
+      }
+      units=newest(rows.filter(r=>hit.test(r.hoNm||'')),['aphusNm','dongNm','hoNm']);
+      break;
+    }
+    if(!units.length)return note('해당 동·호를 찾지 못했습니다. 동을 비우거나 호수를 확인해 주세요.',true);
+    if(units.length===1)return history(units[0]);
+    note(`${units.length}곳이 있습니다. 하나를 고르세요.`);
+    const ul=el('ul',null,{className:'list'});
+    units.forEach(r=>{const li=el('li'),x=el('button',`${r.aphusNm} ${r.dongNm||''} ${r.hoNm}`,{type:'button'});x.append(el('small',`전용 ${r.prvuseAr}㎡`));x.onclick=()=>guard(()=>history(r));li.append(x);ul.append(li)});
+    res.append(ul);
+  })};
+  return s;
+}
+
+async function show(item){
+  const me=++turn,pnu=item.id,addr=item.address.parcel;
+  $('hits').replaceChildren();$('out').replaceChildren();say(addr+' 조회 중입니다.');
+  const slots=[0,1,2].map(()=>el('div'));$('out').append(...slots);
+  const jobs=[
+    APT({pnu},1).then(({total,rows})=>total&&unitForm(pnu,rows[0].aphusNm,addr,me)),
+    price('getIndvdHousingPriceAttr','indvdHousingPrices',{pnu}).then(({rows})=>{
+      if(!rows.length)return;const r=newest(rows,['stdrYear','stdrMt','dongCode']),many=new Set(r.map(x=>x.dongCode)).size>1;
+      return card('개별주택가격',addr,['기준연도',...(many?['동번호']:[]),'가격(원)'],r.map(x=>[when(x),...(many?[x.dongCode]:[]),won(x.housePc)]))}),
+    price('getIndvdLandPriceAttr','indvdLandPrices',{pnu}).then(({rows})=>rows.length&&
+      card('개별공시지가',addr,['기준연도','공시일','원/㎡'],newest(rows,['stdrYear','stdrMt']).map(x=>[when(x),x.pblntfDe||'-',won(x.pblntfPclnd)])))
+  ];
+  const names=['공동주택가격','개별주택가격','개별공시지가'],bad=[];let n=0;
+  await Promise.all(jobs.map((j,i)=>j.then(c=>{if(me===turn&&c){slots[i].append(c);n++}},e=>bad.push(names[i]+': '+e.message))));
+  if(me!==turn)return;
+  if(bad.length)say([...new Set(bad)].join(' / '),true);else say(n?addr:'이 지번에는 공시가격 자료가 없습니다.');
+}
+
+$('find').onsubmit=async e=>{
+  e.preventDefault();if(!getKey())return openKey();
+  const me=++turn,q=$('q').value.trim();$('hits').replaceChildren();$('out').replaceChildren();say('주소를 찾는 중입니다.');
+  try{
+    const ask=category=>call('/req/search',{service:'search',request:'search',version:'2.0',size:10,errorformat:'json',type:'address',category,query:q});
+    const all=await Promise.all([ask('parcel'),ask('road')]);if(me!==turn)return;
+    const seen=new Map();
+    for(const d of all){const r=d.response||{};
+      if(r.status==='ERROR')throw /KEY/.test(r.error&&r.error.code||'')?badKey():Error('브이월드 오류: '+(r.error&&r.error.text||'알 수 없는 응답'));
+      for(const i of r.result&&r.result.items||[]){
+        if(!/^\d{19}$/.test(i.id)||seen.has(i.id))continue;
+        if(i.address.category==='road')i.address={...i.address,parcel:i.address.road.split(' ').slice(0,2).join(' ')+' '+i.address.parcel};
+        seen.set(i.id,i)}}
+    if(!seen.size)return say('주소를 찾지 못했습니다. 동 이름과 번지, 또는 도로명과 건물번호를 넣어 주세요.',true);
+    say(`${seen.size}곳을 찾았습니다. 맞는 주소를 고르세요.`);
+    for(const i of seen.values()){const li=el('li'),b=el('button',i.address.parcel,{type:'button'});b.append(el('small',[i.address.bldnm,i.address.road].filter(Boolean).join(' · ')));b.onclick=()=>show(i);li.append(b);$('hits').append(li)}
+  }catch(x){if(me===turn)say(x.message,true)}
+};
+
+function openKey(){$('here').textContent=location.origin;$('key').value='';$('key').placeholder=getKey()?'저장된 키가 있습니다':'';$('dlg').showModal()}
+$('open').onclick=openKey;
+$('save').onclick=()=>{const k=$('key').value.trim();if(!k)return;memo=k;if(store)store.setItem(SLOT,k);say('인증키를 저장했습니다.')};
+$('wipe').onclick=()=>{memo='';if(store)store.removeItem(SLOT);$('dlg').close();say('인증키를 지웠습니다.')};
+</script>
+</body>
+</html>
