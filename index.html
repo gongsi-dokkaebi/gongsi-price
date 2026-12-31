@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-aEV0lzS8fL4g3nwiUR31KYHc0SA8iRBjs9IWuqBeiMc=' https://api.vworld.kr; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-VadcBXnxkn5iaMJ/SBgrgCLoOTJMHkm1EGs/ce2ftwg=' https://api.vworld.kr; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>공시가격 조회</title>
@@ -46,7 +46,7 @@ section form{margin-top:14px}section section{border:0;border-top:1px solid var(-
 <p class="msg" id="msg" role="status"></p>
 <ul class="list" id="hits"></ul>
 <div id="out"></div>
-<footer>출처: 국토교통부 브이월드. 참고용이며 신고·증빙에는 공식 확인서를 쓰세요. 올해 가격은 보통 4월 말에 공시됩니다. 공동주택 공시일은 정기 공시일이며, 이의신청으로 조정된 가격은 6월 말에 따로 공시됩니다.</footer>
+<footer>출처: 국토교통부 브이월드. 참고용이며 신고·증빙에는 공식 확인서를 쓰세요. 올해 가격은 보통 4월 말에 공시됩니다. 공동주택 공시일은 관보에 처음 공시된 날이며, 나중에 조정·정정된 가격은 공시일이 다를 수 있습니다.</footer>
 </main>
 <dialog id="dlg"><h2>브이월드 인증키</h2>
 <p>이 기기에만 저장됩니다. 인증키를 발급할 때 서비스 URL을 아래 주소로 등록해야 조회됩니다.<br><code id="here"></code></p>
@@ -106,10 +106,13 @@ function card(title,note,head,rows){
   btn.onclick=async()=>{try{await navigator.clipboard.writeText([[title],[note],head,...rows].map(r=>r.join('\t')).join('\n'));btn.textContent='복사됨'}catch{btn.textContent='복사 실패'}setTimeout(()=>btn.textContent='복사',1500)};
   s.append(top,t);return s;
 }
-// 공동주택가격 정기 공시일(1월 1일 기준분). 국토교통부가 전국을 한날에 공시한다. 브이월드 자료에는 없어 발표로 확인한 날짜만 넣는다.
+// 공동주택가격 정기 공시일(1월 1일 기준분). 국토교통부가 전국을 한날에 공시한다. 브이월드 자료에는 없어 전자관보(gwanbo.go.kr) 발행일로 확인한 날짜만 넣는다.
 const OPEN={2006:'04-28',2011:'04-29',2016:'04-29',2017:'04-28',2020:'04-29',2021:'04-29',2022:'04-29',2023:'04-28'};
 for(const y of[2007,2008,2009,2010,2012,2013,2014,2015,2018,2019,2024,2025,2026])OPEN[y]='04-30';
-const opened=r=>Number(r.stdrMt)===1&&OPEN[r.stdrYear]?r.stdrYear+'-'+OPEN[r.stdrYear]:'확인 필요';
+// 6월 1일 기준 추가 공시일(전자관보 발행일)
+const OPEN6={2006:'09-29',2007:'09-28',2008:'09-29',2012:'09-28',2017:'09-29',2018:'10-01',2020:'09-29',2022:'09-29',2023:'09-26',2024:'09-27'};
+for(const y of[2009,2010,2011,2013,2014,2015,2016,2019,2021,2025,2026])OPEN6[y]='09-30';
+const opened=r=>{const d=({1:OPEN,6:OPEN6}[Number(r.stdrMt)]||{})[r.stdrYear];return d?r.stdrYear+'-'+d:'확인 필요'};
 const when=r=>r.stdrYear+(Number(r.stdrMt)>1?`년 ${Number(r.stdrMt)}월`:'년');
 
 function unitForm(pnu,name,addr,me){
